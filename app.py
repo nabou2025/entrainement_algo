@@ -1,5 +1,6 @@
 """CyberScan : détection de fichiers exécutables malveillants (TP Master IABD)."""
 import hashlib
+import os
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -17,26 +18,26 @@ st.markdown(
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap');
 html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
-.stApp { background: radial-gradient(1200px 600px at 50% -10%, #14305c 0%, #0b1220 55%); }
+.stApp { background: radial-gradient(1100px 560px at 50% -12%, #FBDDBA 0%, #F7F3E6 48%, #EDF0E1 100%); }
 #MainMenu, footer, header { visibility: hidden; }
 .block-container { padding-top: 2.2rem; max-width: 820px; }
 .hero { text-align: center; margin-bottom: 1.6rem; }
 .badge { display: inline-block; padding: .25rem .8rem; border-radius: 999px; font-size: .8rem;
-         background: rgba(34,211,166,.12); color: #22d3a6; border: 1px solid rgba(34,211,166,.35); }
-.hero h1 { font-family: 'Space Grotesk', sans-serif; font-size: 2.7rem; margin: .7rem 0 .3rem; color: #f1f5ff; }
-.hero p { color: #9fb0cf; font-size: 1.05rem; margin: 0; }
-.card { background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.09);
-        border-radius: 16px; padding: 1.1rem 1.3rem; margin: .8rem 0; color: #dbe5f7; }
+         background: rgba(232,150,63,.16); color: #B5651D; border: 1px solid rgba(232,150,63,.45); }
+.hero h1 { font-family: 'Space Grotesk', sans-serif; font-size: 2.7rem; margin: .7rem 0 .3rem; color: #2B2A24; }
+.hero p { color: #6F6C5A; font-size: 1.05rem; margin: 0; }
+.card { background: rgba(255,253,247,.85); border: 1px solid #E6E0CB; border-radius: 16px;
+        padding: 1.1rem 1.3rem; margin: .8rem 0; color: #3B392F; box-shadow: 0 1px 3px rgba(90,70,20,.06); }
 .verdict { display: flex; align-items: center; gap: 1rem; border-radius: 18px; padding: 1.3rem 1.5rem; margin: 1rem 0 .6rem; }
 .verdict .ico { font-size: 2.6rem; line-height: 1; }
-.verdict .t { font-family: 'Space Grotesk', sans-serif; font-size: 1.6rem; font-weight: 700; color: #fff; }
-.verdict .s { color: #dbe5f7; opacity: .85; }
-.verdict.safe { background: linear-gradient(135deg, rgba(34,211,166,.22), rgba(34,211,166,.06)); border: 1px solid rgba(34,211,166,.5); }
-.verdict.bad { background: linear-gradient(135deg, rgba(255,77,94,.26), rgba(255,77,94,.07)); border: 1px solid rgba(255,77,94,.6); }
-.gauge { height: 12px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; margin: .2rem 0 1rem; }
+.verdict .t { font-family: 'Space Grotesk', sans-serif; font-size: 1.6rem; font-weight: 700; color: #2B2A24; }
+.verdict .s { color: #4A483C; }
+.verdict.safe { background: linear-gradient(135deg, rgba(94,155,110,.22), rgba(94,155,110,.06)); border: 1px solid rgba(94,155,110,.6); }
+.verdict.bad { background: linear-gradient(135deg, rgba(200,85,61,.22), rgba(200,85,61,.06)); border: 1px solid rgba(200,85,61,.6); }
+.gauge { height: 12px; border-radius: 999px; background: rgba(60,50,20,.10); overflow: hidden; margin: .2rem 0 1rem; }
 .gauge > div { height: 100%; border-radius: 999px; }
-.meta { color: #9fb0cf; font-size: .88rem; word-break: break-all; }
-[data-testid="stFileUploaderDropzone"] { border: 2px dashed rgba(34,211,166,.55); border-radius: 16px; background: rgba(34,211,166,.04); }
+.meta { color: #7A7766; font-size: .88rem; word-break: break-all; }
+[data-testid="stFileUploaderDropzone"] { border: 2px dashed rgba(232,150,63,.7); border-radius: 16px; background: rgba(255,253,247,.75); }
 .stTabs [data-baseweb="tab"] { font-weight: 600; }
 </style>
 """,
@@ -91,10 +92,14 @@ def proba_malware(X: pd.DataFrame):
 
 # ---------- alertes (e-mail et SMS) ----------
 def secret(section):
+    # Streamlit Cloud : section [email] ou [twilio] dans les Secrets
     try:
         return dict(st.secrets[section])
     except Exception:
-        return {}
+        pass
+    # Hugging Face : secrets à plat, par exemple EMAIL_EXPEDITEUR ou TWILIO_SID
+    prefixe = section.upper() + "_"
+    return {k[len(prefixe):].lower(): v for k, v in os.environ.items() if k.startswith(prefixe)}
 
 
 def envoyer_mail(nom, sha, p):
@@ -151,9 +156,9 @@ def alerter(nom, sha, p):
 
 def afficher_verdict(p):
     if p >= 0.5:
-        classe, ico, titre, couleur = "bad", "🚨", "Fichier malveillant", "#ff4d5e"
+        classe, ico, titre, couleur = "bad", "🚨", "Fichier malveillant", "#C8553D"
     else:
-        classe, ico, titre, couleur = "safe", "✅", "Fichier légitime", "#22d3a6"
+        classe, ico, titre, couleur = "safe", "✅", "Fichier légitime", "#5E9B6E"
     st.markdown(
         f'<div class="verdict {classe}"><div class="ico">{ico}</div><div>'
         f'<div class="t">{titre}</div><div class="s">Probabilité de malware : {p:.1%}</div></div></div>'
