@@ -63,8 +63,8 @@ def charger():
 
 
 bundle = charger()
-modele = bundle["model"]
-IDX_MALWARE = list(modele.classes_).index(0)  # dans le dataset : 0 = malveillant, 1 = légitime
+modele = bundle["model"]  # le meilleur algorithme : il donne le verdict officiel
+modeles = bundle.get("modeles") or {bundle["meilleur"]: modele}
 
 
 def extraire(donnees: bytes) -> pd.DataFrame:
@@ -86,8 +86,10 @@ def extraire(donnees: bytes) -> pd.DataFrame:
     return pd.DataFrame([valeurs], columns=FEATURES)
 
 
-def proba_malware(X: pd.DataFrame):
-    return modele.predict_proba(X[FEATURES])[:, IDX_MALWARE]
+def proba_malware(X: pd.DataFrame, m=None):
+    m = m or modele
+    idx = list(m.classes_).index(0)  # dans le dataset : 0 = malveillant, 1 = légitime
+    return m.predict_proba(X[FEATURES])[:, idx]
 
 
 # ---------- alertes (e-mail et SMS) ----------
@@ -208,6 +210,19 @@ with onglet_scan:
                 if p >= 0.5:
                     for m in alerter(fichier.name, sha, p):
                         st.caption("🔔 " + m)
+                st.markdown("**Avis des algorithmes sur ce fichier**")
+                lignes = []
+                for nom, m in modeles.items():
+                    pm = float(proba_malware(X, m)[0])
+                    lignes.append({
+                        "Algorithme": ("⭐ " if nom == bundle["meilleur"] else "") + nom,
+                        "P(malware)": f"{pm:.1%}",
+                        "Avis": "🚨 Malveillant" if pm >= 0.5 else "✅ Légitime",
+                    })
+                st.dataframe(pd.DataFrame(lignes), hide_index=True, use_container_width=True)
+                n_avis = sum("Malveillant" in l["Avis"] for l in lignes)
+                st.caption(f"{n_avis} algorithme(s) sur {len(lignes)} jugent ce fichier malveillant. "
+                           "⭐ = meilleur algorithme : c'est lui qui donne le verdict officiel.")
                 with st.expander("Voir les 8 caractéristiques lues dans le fichier"):
                     st.dataframe(X.T.rename(columns={0: "Valeur"}), use_container_width=True)
 
@@ -235,7 +250,8 @@ with onglet_scan:
 with onglet_algos:
     st.markdown(
         f'<div class="card">Cinq algorithmes ont été entraînés et comparés sur les mêmes données. '
-        f'Le meilleur, <b>{bundle["meilleur"]}</b>, est celui utilisé pour l\'analyse.</div>',
+        f'Le meilleur, <b>{bundle["meilleur"]}</b>, donne le verdict officiel. Ces scores ont été mesurés une seule fois, '
+        f'pendant l\'entraînement, sur 20 % des données mises de côté : ils ne changent pas selon le fichier déposé.</div>',
         unsafe_allow_html=True,
     )
     res = bundle["resultats"]
