@@ -44,6 +44,18 @@ html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
     unsafe_allow_html=True,
 )
 
+from notification import envoyer_mail   # en haut du fichier
+
+# après le calcul de p_malware
+cle = f"{fichier.name}-{fichier.size}"
+if st.session_state.get("mail_envoye") != cle:
+    try:
+        envoyer_mail(fichier.name, p_malware, p_malware >= 0.5)
+        st.session_state["mail_envoye"] = cle
+        st.success("Mail de notification envoyé.")
+    except Exception as e:
+        st.error(f"Mail non envoyé : {e}")
+
 FEATURES = [
     "AddressOfEntryPoint",
     "MajorLinkerVersion",
