@@ -6,6 +6,7 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 
+import joblib
 import pandas as pd
 import pefile
 import requests
@@ -64,7 +65,6 @@ FEATURES = [
     "ResourceSize",
 ]
 MAX_MO = 200
-DATASET = "dataset.csv"  # données étiquetées (celles du prof), placées à côté de app.py
 
 
 @st.cache_resource(show_spinner="Entraînement et comparaison des 5 algorithmes…", max_entries=3)
@@ -124,17 +124,16 @@ def pipeline(contenu: bytes, colonnes=None):
             "resultats": res, "etapes": etapes}
 
 
+@st.cache_resource
 def bundle_reference():
-    """Pipeline sur le dataset du dépôt (pour un .exe ou un CSV sans label)."""
-    if not os.path.exists(DATASET):
-        return None
-    with open(DATASET, "rb") as f:
-        return pipeline(f.read(), FEATURES)  # les features qu'on sait extraire d'un exécutable
+    """Les 5 modèles déjà entraînés dans le notebook (model.joblib)."""
+    return joblib.load("model.joblib")
 
 
 def afficher_etapes(b):
-    st.markdown("**Les 8 étapes**")
-    st.markdown("\n".join(f"{i}. {e}" for i, e in enumerate(b["etapes"], 1)))
+    if "etapes" in b:  # entraînement fait en direct sur un CSV
+        st.markdown("**Les 8 étapes**")
+        st.markdown("\n".join(f"{i}. {e}" for i, e in enumerate(b["etapes"], 1)))
     st.markdown("**Comparaison des 5 algorithmes (mesurée sur les données de test)**")
     st.dataframe(b["resultats"], hide_index=True, use_container_width=True)
     st.success(f"Algorithme le plus performant : {b['meilleur']}")
@@ -280,9 +279,6 @@ with onglet_scan:
                 st.error("Ce fichier n'est pas un exécutable Windows (format PE) valide.")
             else:
                 bundle = bundle_reference()
-                if bundle is None:
-                    st.error(f"Ajoutez le fichier {DATASET} au dépôt : sans lui, aucun entraînement possible.")
-                    st.stop()
                 st.markdown("**Transformation de l'exécutable en features** (pefile lit l'en-tête, pandas crée le tableau)")
                 st.dataframe(X, hide_index=True, use_container_width=True)
                 afficher_etapes(bundle)
@@ -318,9 +314,7 @@ with onglet_scan:
                     bundle = pipeline(csv.getvalue())  # les 8 étapes sur CE fichier
                 else:
                     bundle = bundle_reference()
-                    if bundle is None:
-                        raise ValueError(f"pas de colonne legitimate, et {DATASET} est absent.")
-                    st.info(f"Ce CSV n'a pas la colonne legitimate : l'entraînement se fait sur {DATASET}.")
+                    st.info("Ce CSV n'a pas la colonne legitimate : les modèles de model.joblib sont utilisés.")
                 features = list(bundle["model"].feature_names_in_)
                 manquantes = [c for c in features if c not in table.columns]
                 if manquantes:
@@ -351,11 +345,8 @@ with onglet_scan:
 
 with onglet_algos:
     reference = bundle_reference()
-    if reference is None:
-        st.info(f"Ajoutez {DATASET} au dépôt, ou déposez un CSV dans l'onglet Analyser.")
-    else:
-        afficher_etapes(reference)
-        st.bar_chart(reference["resultats"].set_index("Modèle")[["Accuracy", "F1"]])
+    afficher_etapes(reference)
+    st.bar_chart(reference["resultats"].set_index("Modèle")[["Accuracy", "F1"]])
 
 with onglet_info:
     st.markdown(
