@@ -44,9 +44,6 @@ html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
     unsafe_allow_html=True,
 )
 
-from notification import envoyer_mail   # en haut du fichier
-
-
 FEATURES = [
     "AddressOfEntryPoint",
     "MajorLinkerVersion",
@@ -112,11 +109,16 @@ def envoyer_mail(nom, sha, p):
     if not cfg:
         return None
     msg = EmailMessage()
-    msg["Subject"] = f"⚠️ CyberScan : fichier malveillant détecté ({nom})"
+    if p >= 0.5:
+        msg["Subject"] = f"⚠️ CyberScan : fichier malveillant détecté ({nom})"
+        resultat = "MALVEILLANT"
+    else:
+        msg["Subject"] = f"✅ CyberScan : aucun malware détecté ({nom})"
+        resultat = "légitime"
     msg["From"] = cfg["expediteur"]
     msg["To"] = cfg["destinataire"]
     msg.set_content(
-        f"Fichier : {nom}\nSHA-256 : {sha}\nProbabilité de malware : {p:.1%}\n\n"
+        f"Fichier : {nom}\nRésultat : {resultat}\nSHA-256 : {sha}\nProbabilité de malware : {p:.1%}\n\n"
         "Le fichier n'a pas été exécuté : seul son en-tête a été lu."
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context(), timeout=20) as s:
@@ -146,9 +148,12 @@ def envoyer_sms(nom, sha, p):
 def alerter(nom, sha, p):
     deja = st.session_state.setdefault("alertes", set())
     if sha in deja:
-        return ["Alerte déjà envoyée pour ce fichier."]
+        return ["Notification déjà envoyée pour ce fichier."]
+    canaux = [("E-mail", envoyer_mail)]
+    if p >= 0.5:  # le SMS reste réservé aux fichiers malveillants
+        canaux.append(("SMS", envoyer_sms))
     messages = []
-    for label, fonction in (("E-mail", envoyer_mail), ("SMS", envoyer_sms)):
+    for label, fonction in canaux:
         try:
             res = fonction(nom, sha, p)
             messages.append(f"{label} envoyé" if res else f"{label} non configuré")
@@ -170,15 +175,6 @@ def afficher_verdict(p):
         f'<div class="gauge"><div style="width:{p * 100:.1f}%; background:{couleur}"></div></div>',
         unsafe_allow_html=True,
     )
-# après le calcul de p_malware
-cle = f"{fichier.name}-{fichier.size}"
-if st.session_state.get("mail_envoye") != cle:
-    try:
-        envoyer_mail(fichier.name, p_malware, p_malware >= 0.5)
-        st.session_state["mail_envoye"] = cle
-        st.success("Mail de notification envoyé.")
-    except Exception as e:
-        st.error(f"Mail non envoyé : {e}")
 
 
 # ---------- page ----------
@@ -219,9 +215,9 @@ with onglet_scan:
                     f'<div class="meta">📄 {fichier.name} · {len(donnees) / 1024:.0f} Ko<br>SHA-256 : {sha}</div>',
                     unsafe_allow_html=True,
                 )
-                if p >= 0.5:
-                    for m in alerter(fichier.name, sha, p):
-                        st.caption("🔔 " + m)
+                # notification dans les deux cas (malveillant ou légitime)
+                for m in alerter(fichier.name, sha, p):
+                    st.caption("🔔 " + m)
                 st.markdown("**Avis des algorithmes sur ce fichier**")
                 lignes = []
                 for nom, m in modeles.items():
@@ -275,7 +271,7 @@ with onglet_info:
         """
 <div class="card">
 <b>Le trajet d'un fichier</b><br><br>
-📄 Fichier déposé &nbsp;→&nbsp; 🔎 lecture de l'en-tête (8 valeurs) &nbsp;→&nbsp; 🤖 modèle &nbsp;→&nbsp; ✅ ou 🚨 &nbsp;→&nbsp; 📧 alerte si malveillant
+📄 Fichier déposé &nbsp;→&nbsp; 🔎 lecture de l'en-tête (8 valeurs) &nbsp;→&nbsp; 🤖 modèle &nbsp;→&nbsp; ✅ ou 🚨 &nbsp;→&nbsp; 📧 notification par e-mail
 </div>
 <div class="card">
 <b>Les 8 caractéristiques lues</b><br>
