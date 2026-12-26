@@ -1,15 +1,24 @@
 """CyberScan : détection de fichiers exécutables malveillants (TP Master IABD)."""
 import hashlib
+import io
 import os
 import smtplib
 import ssl
 from email.message import EmailMessage
 
-import joblib
 import pandas as pd
 import pefile
 import requests
 import streamlit as st
+from sklearn.base import clone
+from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
+from sklearn.model_selection import train_test_split
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
 
 st.set_page_config(page_title="CyberScan · Détection de malware", page_icon="🛡️", layout="centered")
 
@@ -54,17 +63,81 @@ FEATURES = [
     "NumberOfSections",
     "ResourceSize",
 ]
-MAX_MO = 50
+MAX_MO = 200
+DATASET = "dataset.csv"  # données étiquetées (celles du prof), placées à côté de app.py
 
 
-@st.cache_resource
-def charger():
-    return joblib.load("model.joblib")
+@st.cache_resource(show_spinner="Entraînement et comparaison des 5 algorithmes…", max_entries=3)
+def pipeline(contenu: bytes, colonnes=None):
+    """Déroule les 8 étapes sur un CSV étiqueté."""
+    # 1. Importer le dataset, puis le nettoyer
+    df = pd.read_csv(io.BytesIO(contenu))
+    importees = len(df)
+    if "legitimate" not in df.columns:
+        raise ValueError("la colonne legitimate (0 = malveillant, 1 = légitime) est absente.")
+    if colonnes is None:  # toutes les colonnes numériques, quel que soit leur nombre
+        colonnes = [c for c in df.select_dtypes(include=["number", "bool"]).columns if c != "legitimate"]
+    absentes = [c for c in colonnes if c not in df.columns]
+    if absentes or not colonnes:
+        raise ValueError("features manquantes : " + (", ".join(absentes) or "aucune colonne numérique"))
+    df = df[list(colonnes) + ["legitimate"]].dropna().drop_duplicates()
+    if set(df["legitimate"].unique()) != {0, 1}:
+        raise ValueError("la colonne legitimate doit contenir des 0 et des 1.")
+    # 2. Séparer les features et le label
+    X, y = df[list(colonnes)], df["legitimate"].astype(int)
+    # 3. Diviser en données d'entraînement (80 %) et de test (20 %)
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
+    # 4. Choisir les algorithmes
+    algos = {
+        "Arbre de décision": DecisionTreeClassifier(max_depth=12, random_state=42),
+        "Random Forest": RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1),
+        "Gradient Boosting": GradientBoostingClassifier(n_estimators=100, random_state=42),
+        "Régression logistique": make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)),
+        "KNN": make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=5)),
+    }
+    resultats = []
+    for nom, algo in algos.items():
+        algo.fit(X_train, y_train)  # 5. Entraîner
+        y_pred = algo.predict(X_test)  # 6. Tester
+        resultats.append({  # 7. Évaluer
+            "Modèle": nom,
+            "Accuracy": round(accuracy_score(y_test, y_pred), 3),
+            "Précision": round(precision_score(y_test, y_pred, pos_label=0, zero_division=0), 3),
+            "Rappel": round(recall_score(y_test, y_pred, pos_label=0, zero_division=0), 3),
+            "F1": round(f1_score(y_test, y_pred, pos_label=0, zero_division=0), 3),
+        })
+    res = pd.DataFrame(resultats).sort_values("F1", ascending=False).reset_index(drop=True)
+    meilleur = res.loc[0, "Modèle"]
+    # 8. Déployer : chaque algorithme est ré-entraîné sur toutes les données avant d'être utilisé
+    modeles = {nom: clone(algo).fit(X, y) for nom, algo in algos.items()}
+    etapes = [
+        f"Dataset importé : {importees} lignes, {len(df)} après nettoyage",
+        f"Features (X) : {len(colonnes)} colonnes ; label (y) : legitimate",
+        f"Entraînement : {len(X_train)} lignes ; test : {len(X_test)} lignes",
+        "Algorithmes choisis : " + ", ".join(algos),
+        "Les 5 modèles sont entraînés sur les mêmes données d'entraînement",
+        "Les 5 modèles sont testés sur les mêmes données de test",
+        f"Évaluation : meilleur F1 pour {meilleur}",
+        f"Déploiement : {meilleur} donne le verdict",
+    ]
+    return {"model": modeles[meilleur], "modeles": modeles, "meilleur": meilleur,
+            "resultats": res, "etapes": etapes}
 
 
-bundle = charger()
-modele = bundle["model"]  # le meilleur algorithme : il donne le verdict officiel
-modeles = bundle.get("modeles") or {bundle["meilleur"]: modele}
+def bundle_reference():
+    """Pipeline sur le dataset du dépôt (pour un .exe ou un CSV sans label)."""
+    if not os.path.exists(DATASET):
+        return None
+    with open(DATASET, "rb") as f:
+        return pipeline(f.read(), FEATURES)  # les features qu'on sait extraire d'un exécutable
+
+
+def afficher_etapes(b):
+    st.markdown("**Les 8 étapes**")
+    st.markdown("\n".join(f"{i}. {e}" for i, e in enumerate(b["etapes"], 1)))
+    st.markdown("**Comparaison des 5 algorithmes (mesurée sur les données de test)**")
+    st.dataframe(b["resultats"], hide_index=True, use_container_width=True)
+    st.success(f"Algorithme le plus performant : {b['meilleur']}")
 
 
 def extraire(donnees: bytes) -> pd.DataFrame:
@@ -80,16 +153,15 @@ def extraire(donnees: bytes) -> pd.DataFrame:
         o.DllCharacteristics,
         o.SizeOfStackReserve,
         pe.FILE_HEADER.NumberOfSections,
-        o.DATA_DIRECTORY[resource].Size,
+        o.DATA_DIRECTORY[resource].Size if len(o.DATA_DIRECTORY) > resource else 0,
     ]
     pe.close()
     return pd.DataFrame([valeurs], columns=FEATURES)
 
 
-def proba_malware(X: pd.DataFrame, m=None):
-    m = m or modele
+def proba_malware(X: pd.DataFrame, m):
     idx = list(m.classes_).index(0)  # dans le dataset : 0 = malveillant, 1 = légitime
-    return m.predict_proba(X[FEATURES])[:, idx]
+    return m.predict_proba(X[list(m.feature_names_in_)])[:, idx]
 
 
 # ---------- alertes (e-mail et SMS) ----------
@@ -118,7 +190,7 @@ def envoyer_mail(nom, sha, p):
     msg["From"] = cfg["expediteur"]
     msg["To"] = cfg["destinataire"]
     msg.set_content(
-        f"Fichier : {nom}\nRésultat : {resultat}\nSHA-256 : {sha}\nProbabilité de malware : {p:.1%}\n\n"
+        f"Fichier : {nom}\nRésultat : {resultat}\nProbabilité de malware : {p:.1%}\n\n"
         "Le fichier n'a pas été exécuté : seul son en-tête a été lu."
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context(), timeout=20) as s:
@@ -194,7 +266,6 @@ onglet_scan, onglet_algos, onglet_info = st.tabs(["🔍 Analyser", "📊 Les 5 a
 with onglet_scan:
     fichier = st.file_uploader(
         "Glissez un fichier exécutable Windows ici",
-        type=["exe", "dll", "sys", "scr"],
         help=f"Taille maximale : {MAX_MO} Mo. Le fichier n'est jamais exécuté.",
     )
     if fichier is not None:
@@ -204,12 +275,18 @@ with onglet_scan:
         else:
             sha = hashlib.sha256(donnees).hexdigest()
             try:
-                with st.spinner("Analyse en cours…"):
-                    X = extraire(donnees)
-                    p = float(proba_malware(X)[0])
+                X = extraire(donnees)
             except pefile.PEFormatError:
                 st.error("Ce fichier n'est pas un exécutable Windows (format PE) valide.")
             else:
+                bundle = bundle_reference()
+                if bundle is None:
+                    st.error(f"Ajoutez le fichier {DATASET} au dépôt : sans lui, aucun entraînement possible.")
+                    st.stop()
+                st.markdown("**Transformation de l'exécutable en features** (pefile lit l'en-tête, pandas crée le tableau)")
+                st.dataframe(X, hide_index=True, use_container_width=True)
+                afficher_etapes(bundle)
+                p = float(proba_malware(X, bundle["model"])[0])
                 afficher_verdict(p)
                 st.markdown(
                     f'<div class="meta">📄 {fichier.name} · {len(donnees) / 1024:.0f} Ko<br>SHA-256 : {sha}</div>',
@@ -220,7 +297,7 @@ with onglet_scan:
                     st.caption("🔔 " + m)
                 st.markdown("**Avis des algorithmes sur ce fichier**")
                 lignes = []
-                for nom, m in modeles.items():
+                for nom, m in bundle["modeles"].items():
                     pm = float(proba_malware(X, m)[0])
                     lignes.append({
                         "Algorithme": ("⭐ " if nom == bundle["meilleur"] else "") + nom,
@@ -231,40 +308,54 @@ with onglet_scan:
                 n_avis = sum("Malveillant" in l["Avis"] for l in lignes)
                 st.caption(f"{n_avis} algorithme(s) sur {len(lignes)} jugent ce fichier malveillant. "
                            "⭐ = meilleur algorithme : c'est lui qui donne le verdict officiel.")
-                with st.expander("Voir les 8 caractéristiques lues dans le fichier"):
-                    st.dataframe(X.T.rename(columns={0: "Valeur"}), use_container_width=True)
 
     with st.expander("Option : analyser un fichier CSV de caractéristiques (plusieurs lignes)"):
-        csv = st.file_uploader("Fichier CSV avec les 8 colonnes", type=["csv"], key="csv")
+        csv = st.file_uploader("Fichier CSV (colonne legitimate pour entraîner)", type=["csv"], key="csv")
         if csv is not None:
             table = pd.read_csv(csv)
-            manquantes = [c for c in FEATURES if c not in table.columns]
-            if manquantes:
-                st.error("Colonnes manquantes : " + ", ".join(manquantes))
+            try:
+                if "legitimate" in table.columns:
+                    bundle = pipeline(csv.getvalue())  # les 8 étapes sur CE fichier
+                else:
+                    bundle = bundle_reference()
+                    if bundle is None:
+                        raise ValueError(f"pas de colonne legitimate, et {DATASET} est absent.")
+                    st.info(f"Ce CSV n'a pas la colonne legitimate : l'entraînement se fait sur {DATASET}.")
+                features = list(bundle["model"].feature_names_in_)
+                manquantes = [c for c in features if c not in table.columns]
+                if manquantes:
+                    raise ValueError("colonnes manquantes : " + ", ".join(manquantes))
+                table = table.dropna(subset=features)
+            except ValueError as e:
+                st.error(f"Analyse impossible : {e}")
             else:
-                p_lignes = proba_malware(table)
-                table["Verdict"] = ["Malveillant" if v >= 0.5 else "Légitime" for v in p_lignes]
-                table["P(malware)"] = p_lignes.round(3)
+                afficher_etapes(bundle)
+                p_lignes = proba_malware(table, bundle["model"])
                 n_mal = int((p_lignes >= 0.5).sum())
-                c1, c2 = st.columns(2)
+                c1, c2, c3 = st.columns(3)
                 c1.metric("Lignes analysées", len(table))
                 c2.metric("Malveillantes", n_mal)
-                st.dataframe(table, use_container_width=True)
-                if n_mal:
-                    sha_csv = hashlib.sha256(csv.getvalue()).hexdigest()
-                    for m in alerter(f"{csv.name} ({n_mal} lignes)", sha_csv, float(p_lignes.max())):
-                        st.caption("🔔 " + m)
+                c3.metric("Légitimes", len(table) - n_mal)
+
+                st.markdown("**Détection ligne par ligne (1 000 premières lignes)**")
+                table["Verdict"] = ["🚨 Malveillant" if v >= 0.5 else "✅ Légitime" for v in p_lignes]
+                table["P(malware)"] = p_lignes.round(3)
+                st.dataframe(table.head(1000), use_container_width=True)
+                st.download_button("Télécharger tous les résultats", table.to_csv(index=False),
+                                   "resultats.csv", "text/csv")
+
+                # notification dans les deux cas
+                sha_csv = hashlib.sha256(csv.getvalue()).hexdigest()
+                for m in alerter(f"{csv.name} ({n_mal} lignes malveillantes)", sha_csv, float(p_lignes.max())):
+                    st.caption("🔔 " + m)
 
 with onglet_algos:
-    st.markdown(
-        f'<div class="card">Cinq algorithmes ont été entraînés et comparés sur les mêmes données. '
-        f'Le meilleur, <b>{bundle["meilleur"]}</b>, donne le verdict officiel. Ces scores ont été mesurés une seule fois, '
-        f'pendant l\'entraînement, sur 20 % des données mises de côté : ils ne changent pas selon le fichier déposé.</div>',
-        unsafe_allow_html=True,
-    )
-    res = bundle["resultats"]
-    st.dataframe(res, use_container_width=True, hide_index=True)
-    st.bar_chart(res.set_index("Modèle")[["Accuracy", "F1"]])
+    reference = bundle_reference()
+    if reference is None:
+        st.info(f"Ajoutez {DATASET} au dépôt, ou déposez un CSV dans l'onglet Analyser.")
+    else:
+        afficher_etapes(reference)
+        st.bar_chart(reference["resultats"].set_index("Modèle")[["Accuracy", "F1"]])
 
 with onglet_info:
     st.markdown(
